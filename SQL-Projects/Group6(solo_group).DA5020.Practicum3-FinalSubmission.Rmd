@@ -1,0 +1,801 @@
+---
+title: "NBA Team Performance Analytics"
+author: "Wang Boyang"
+date: "Spring 2026"
+output: 
+  pdf_document:
+    latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+# Load necessary library
+library(DBI)
+library(RSQLite)
+library(dplyr)
+library(readr)
+library(ggplot2)
+library(stringr)
+library(jsonlite)
+library(httr)
+library(kableExtra)
+```
+
+
+## Overview 
+
+This project analyzes NBA team performance using multiple data sources, including a CSV dataset, an API, and unstructured text data. The data is integrated into a SQLite database and transformed into a fact table format to support SQL-based analysis.
+
+The project explores scoring patterns through SQL queries and visualizations, and builds a regression model to predict team scoring based on game context and team identity. The goal is to demonstrate how data ingestion, database design, and modeling can be combined to generate insights from sports data.
+
+
+## Part B: GenAI Use Summary
+
+I used ChatGPT to determine the possible sources of basketball data, including how to find available CSV datasets and how to obtain NBA-related data through APIs. It also provided support for building SQLite databases, cleaning and transforming data, parsing unstructured text sources, and debugging SQL and R code throughout the project. Additionally, ChatGPT helped solve problems like duplicate detection, indexing, visualization, and model evaluation. All suggestions were reviewed and tested by my self and I make sure I fully understand how to use them.
+
+
+## Part C: Data Sources
+
+**source A (csv)**
+
+The CSV data source is games.csv (get from kaggle), which contains NBA game-level records including game date, team IDs, points scored, and game outcomes. This dataset serves as the main structured source for the project and provides the core performance measures used in the database.
+
+
+
+**source B (API)**
+
+The API source comes from TheSportsDB and returns structured JSON data for NBA teams. The raw JSON response is cached locally in the data/ folder to satisfy the assignment requirement for API reliability and reproducibility
+```{r echo = FALSE, message = FALSE}
+# Create a local folder to store cached raw API data
+dir.create("data", showWarnings = FALSE)
+
+# Define the API endpoint for NBA team information
+api_url <- "https://www.thesportsdb.com/api/v1/json/3/search_all_teams.php?l=NBA"
+
+# Send the API request and store the raw response as text
+res <- GET(api_url)
+txt <- content(res, "text", encoding = "UTF-8")
+
+# Save the raw JSON locally 
+writeLines(txt, "data/api_raw.json")
+
+api_data <- fromJSON(txt)
+teams <- api_data$teams
+
+```
+
+
+
+**source C (Unstructured Text)**
+
+The third source will be an unstructured text dataset containing NBA-related log-style records. The text data is parsed into structured fields and then loaded into the fact_events table.
+
+
+
+
+## Part D: Create SQLite Database, Data Ingestion, and Validation
+
+Create SQLite Database
+```{r echo = FALSE, message = FALSE}
+# Define the SQLite file name
+db_path <- "nba.sqlite"
+
+# Delete the old database if it already exists
+if (file.exists(db_path)) unlink(db_path)
+
+# Connect to a new SQLite database
+con <- dbConnect(SQLite(), db_path)
+dbExecute(con, "PRAGMA foreign_keys = ON;")
+```
+
+
+Create Schema
+```{r echo = FALSE, message = FALSE}
+# Create a source dimension table
+dbExecute(con, "
+CREATE TABLE dim_source (
+  source_id INTEGER PRIMARY KEY,
+  source_name TEXT NOT NULL,
+  source_desc TEXT
+);
+")
+
+# Create a date dimension
+dbExecute(con, "
+CREATE TABLE dim_date (
+  date_id INTEGER PRIMARY KEY,
+  date_value TEXT NOT NULL,
+  year INTEGER,
+  month INTEGER,
+  day INTEGER
+);
+")
+
+# Create the main fact table
+dbExecute(con, "
+CREATE TABLE fact_events (
+  event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date_id INTEGER,
+  source_id INTEGER,
+  entity TEXT,
+  metric_name TEXT,
+  metric_value REAL,
+  notes TEXT,
+  FOREIGN KEY (date_id) REFERENCES dim_date(date_id),
+  FOREIGN KEY (source_id) REFERENCES dim_source(source_id)
+);
+")
+```
+
+Load Source Dimension
+
+```{r echo = FALSE, message = FALSE}
+# define the three source types
+dim_source <- data.frame(
+  source_id = c(1, 2, 3),
+  source_name = c("csv", "api", "text"),
+  source_desc = c(
+    "NBA games data loaded from CSV file",
+    "NBA-related JSON data loaded from API",
+    "Parsed NBA text or log data"
+  )
+)
+
+# Write the source dimension into SQLite
+dbWriteTable(con, "dim_source", dim_source, append = TRUE, row.names = FALSE)
+```
+
+**Ingest csv Data**
+
+The CSV source is cleaned and reduced to a smaller set of relevant variables. Only the columns needed for database integration and later analysis are retained.
+```{r echo = FALSE, message = FALSE}
+# Read the raw CSV game data
+nba <- read.csv("games.csv")
+head(nba)
+names(nba)
+```
+
+
+Data Cleaning
+```{r echo = FALSE, message = FALSE}
+# Keep only the fields needed for database design and later analysis
+nba_clean <- nba %>%
+  select(
+    GAME_ID,
+    GAME_DATE_EST,
+    HOME_TEAM_ID,
+    VISITOR_TEAM_ID,
+    PTS_home,
+    PTS_away,
+    HOME_TEAM_WINS
+  ) %>%
+  mutate(
+    # Convert the game date into proper Date format
+    GAME_DATE_EST = as.Date(GAME_DATE_EST)
+  )
+
+# Remove duplicate game records using GAME_ID as the unique key
+nba_clean <- nba_clean %>%
+  distinct(GAME_ID, .keep_all = TRUE)
+
+head(nba_clean)
+```
+
+
+build Date Dimension from CSV
+```{r echo = FALSE, message = FALSE}
+# Build the date dimension from the cleaned CSV data
+dim_date <- nba_clean %>%
+  mutate(
+    date_value = GAME_DATE_EST,
+    year = as.integer(format(date_value, "%Y")),
+    month = as.integer(format(date_value, "%m")),
+    day = as.integer(format(date_value, "%d")),
+    date_id = as.integer(format(date_value, "%Y%m%d"))
+  ) %>%
+  distinct(date_id, date_value, year, month, day)
+
+head(dim_date)
+```
+
+
+
+Each NBA game is split into two rows in the fact table: one for the home team and one for the away team. This makes the structure consistent with the event-based schema used in the database.
+```{r echo = FALSE, message = FALSE}
+# Create one fact row for the home team in each game
+fact_home <- nba_clean %>%
+  mutate(
+    date_id = as.integer(format(GAME_DATE_EST, "%Y%m%d")),
+    source_id = 1,
+    entity = as.character(HOME_TEAM_ID),
+    metric_name = "points",
+    metric_value = PTS_home,
+    notes = paste0("home;game_id=", GAME_ID)
+  ) %>%
+  select(date_id, source_id, entity, metric_name, metric_value, notes)
+
+# Create one fact row for the away team in each game
+fact_away <- nba_clean %>%
+  mutate(
+    date_id = as.integer(format(GAME_DATE_EST, "%Y%m%d")),
+    source_id = 1,
+    entity = as.character(VISITOR_TEAM_ID),
+    metric_name = "points",
+    metric_value = PTS_away,
+    notes = paste0("away;game_id=", GAME_ID)
+  ) %>%
+  select(date_id, source_id, entity, metric_name, metric_value, notes)
+
+# Combine home and away rows into one event table
+fact_events_csv <- bind_rows(fact_home, fact_away)
+
+head(fact_events_csv)
+```
+
+
+
+
+
+Write CSV Data to Database
+```{r echo = FALSE, message = FALSE}
+# Load the date dimension and CSV-derived fact rows into SQLite
+dbWriteTable(con, "dim_date", dim_date, append = TRUE, row.names = FALSE)
+dbWriteTable(con, "fact_events", fact_events_csv, append = TRUE, row.names = FALSE)
+```
+
+
+**Ingest API Data**
+
+The API data is reduced to a few useful team-level fields. In this report, each team's founding year is stored as a metric in the fact table using a fixed snapshot date.
+```{r echo = FALSE, message = FALSE}
+# Keep only a few useful variables from the API response
+teams_clean <- teams %>%
+  select(
+    idTeam,
+    strTeam,
+    intFormedYear
+  )
+
+head(teams_clean)
+```
+
+```{r echo = FALSE, message = FALSE}
+# Convert API team information into fact table format, founding year is stored as a numeric metric
+fact_api <- teams_clean %>%
+  mutate(
+    date_id = 20220101,
+    source_id = 2,
+    entity = strTeam,
+    metric_name = "founded_year",
+    metric_value = as.numeric(intFormedYear),
+    notes = "api"
+  ) %>%
+  select(date_id, source_id, entity, metric_name, metric_value, notes)
+
+head(fact_api)
+```
+```{r echo = FALSE, message = FALSE}
+# Append API-derived fact rows to the same fact table
+dbWriteTable(con, "fact_events", fact_api, append = TRUE, row.names = FALSE)
+```
+
+
+**Ingest Text Data**
+```{r echo = FALSE, message = FALSE}
+# Convert structured CSV rows into unstructured text lines
+text_data <- nba_clean %>%
+  mutate(
+    text_line = paste(
+      "Game", GAME_ID,
+      "Date", GAME_DATE_EST,
+      "Home", HOME_TEAM_ID,
+      "Away", VISITOR_TEAM_ID,
+      "Score", PTS_home, "-", PTS_away
+    )
+  ) %>%
+  select(text_line)
+
+writeLines(text_data$text_line, "data/nba_text.txt")
+
+head(text_data)
+```
+
+```{r echo = FALSE, message = FALSE}
+# Read and parse the text file
+lines <- readLines("data/nba_text.txt")
+
+text_df <- data.frame(raw = lines, stringsAsFactors = FALSE)
+
+# Parse structured information from the raw text using regular expressions
+text_parsed <- text_df %>%
+  mutate(
+    GAME_ID = str_extract(raw, "(?<=Game )\\d+"),
+    DATE = str_extract(raw, "(?<=Date )\\d{4}-\\d{2}-\\d{2}"),
+    HOME_TEAM_ID = str_extract(raw, "(?<=Home )\\d+"),
+    VISITOR_TEAM_ID = str_extract(raw, "(?<=Away )\\d+"),
+    PTS_home = str_extract(raw, "(?<=Score )\\d+"),
+    PTS_away = str_extract(raw, "(?<=- )\\d+")
+  )
+
+head(text_parsed)
+```
+
+
+```{r echo = FALSE, message = FALSE}
+# Convert parsed text to fact table format
+fact_text <- text_parsed %>%
+  mutate(
+    date_id = as.integer(format(as.Date(DATE), "%Y%m%d")),
+    source_id = 3,
+    entity = HOME_TEAM_ID,
+    metric_name = "points",
+    metric_value = as.numeric(PTS_home),
+    notes = paste0("text;game_id=", GAME_ID)
+  ) %>%
+  select(date_id, source_id, entity, metric_name, metric_value, notes)
+
+head(fact_text)
+
+```
+
+
+```{r echo = FALSE, message = FALSE}
+# Write text-derived data to the database
+dbWriteTable(con, "fact_events", fact_text, append = TRUE, row.names = FALSE)
+```
+
+
+
+Validate Tables
+```{r echo = FALSE, message = FALSE}
+# Check that all expected tables exist
+dbListTables(con)
+
+# Verify row counts for each table
+dbGetQuery(con, "
+SELECT 'dim_source' AS table_name, COUNT(*) AS n FROM dim_source
+UNION ALL
+SELECT 'dim_date' AS table_name, COUNT(*) AS n FROM dim_date
+UNION ALL
+SELECT 'fact_events' AS table_name, COUNT(*) AS n FROM fact_events;
+")
+```
+
+Check Referential Integrity
+```{r echo = FALSE, message = FALSE}
+# Check for orphan date keys:
+# every fact row should match a valid row in dim_date
+dbGetQuery(con, "
+SELECT COUNT(*) AS orphan_dates
+FROM fact_events fe
+LEFT JOIN dim_date d
+  ON fe.date_id = d.date_id
+WHERE d.date_id IS NULL;
+")
+```
+
+Check Duplicates
+```{r echo = FALSE, message = FALSE}
+# Check for duplicate rows using the project's uniqueness rule
+dbGetQuery(con, "
+SELECT 
+  entity, metric_name, date_id, source_id, notes,
+  COUNT(*) AS duplicate_count
+FROM fact_events
+GROUP BY entity, metric_name, date_id, source_id, notes
+HAVING COUNT(*) > 1
+ORDER BY duplicate_count DESC;
+")
+```
+No duplicate records were found in the fact_events table after applying the defined uniqueness rule (entity, metric_name, date_id, source_id, notes), indicating that the data ingestion process did not introduce duplicate entries.
+
+
+**Indexing for Performance **
+
+To improve query performance, especially for queries involving filtering and aggregation on the fact table, an index was created on key columns in the `fact_events` table. This index is particularly beneficial for Query 6, which uses a correlated subquery and repeatedly filters on these columns. Indexing reduces the need for full table scans and significantly improves query efficiency on large datasets.
+```{r echo = FALSE, message = FALSE}
+# Create an index to improve performance for filters and subqueries
+dbExecute(con, "
+CREATE INDEX IF NOT EXISTS idx_fact_events_q6
+ON fact_events(entity, metric_name, source_id, metric_value);
+")
+```
+
+
+
+
+## Part E: SQL Reporting & Visuals
+
+**Query 1: Average Points by Team**
+```{r echo = FALSE, message = FALSE}
+# Compute each team's average points and total number of team-game rows
+query1 <- dbGetQuery(con, "
+SELECT 
+  entity AS team_id,
+  COUNT(*) AS games_played,
+  ROUND(AVG(metric_value), 2) AS avg_points
+FROM fact_events
+WHERE metric_name = 'points'
+  AND source_id = 1
+GROUP BY entity
+ORDER BY avg_points DESC;
+")
+
+kable(query1)
+
+```
+
+This query calculates the average points scored by each team based on the CSV source data.  It filters the fact table to include only rows where the metric is points and the source is the CSV dataset.  The query then groups the data by team ID and computes both the number of games played and the average points scored.  This helps identify which teams perform better offensively in the main game dataset.
+
+
+**Query 2: Average Points by Year**
+```{r echo = FALSE, message = FALSE}
+# Join fact_events to dim_date to analyze scoring trends by year
+query2 <- dbGetQuery(con, "
+SELECT 
+  d.year,
+  COUNT(*) AS total_team_games,
+  ROUND(AVG(f.metric_value), 2) AS avg_points
+FROM fact_events f
+JOIN dim_date d
+  ON f.date_id = d.date_id
+WHERE f.metric_name = 'points'
+  AND f.source_id = 1
+GROUP BY d.year
+ORDER BY d.year;
+")
+
+kable(query2)
+
+```
+
+This query calculates the average points scored per year using the CSV source data. It joins the fact table with the date dimension table so that game records can be grouped by year. The query returns both the number of team-level game records and the average points for each year. This helps show scoring trends over time in the main NBA dataset.
+
+
+
+**Query 3: Average Points for Home vs Away Teams**
+```{r echo = FALSE, message = FALSE}
+query3 <- dbGetQuery(con, "
+SELECT 
+  CASE 
+    WHEN notes LIKE 'home%' THEN 'home'
+    WHEN notes LIKE 'away%' THEN 'away'
+  END AS game_side,
+  COUNT(*) AS total_team_games,
+  ROUND(AVG(metric_value), 2) AS avg_points
+FROM fact_events
+WHERE metric_name = 'points'
+  AND source_id = 1
+  AND (notes LIKE 'home%' OR notes LIKE 'away%')
+GROUP BY game_side
+ORDER BY avg_points DESC;
+")
+
+kable(query3)
+
+```
+This query compares the average points scored by home teams and away teams using the CSV source data. It uses pattern matching on the notes field to distinguish between home and away records. The results show both the number of team-level game records and the average points for each group. The findings indicate that home teams score more on average, suggesting a home-court advantage in the dataset.
+
+
+**Query 4: Rank Teams by Average Points **
+```{r echo = FALSE, message = FALSE}
+# Rank teams by average points using a window function
+query4 <- dbGetQuery(con, "
+SELECT
+  entity AS team_id,
+  ROUND(AVG(metric_value), 2) AS avg_points,
+  RANK() OVER (ORDER BY AVG(metric_value) DESC) AS scoring_rank
+FROM fact_events
+WHERE metric_name = 'points'
+  AND source_id = 1
+GROUP BY entity
+ORDER BY scoring_rank;
+")
+
+kable(query4)
+
+```
+This query ranks teams based on their average points scored using the CSV source data. It first calculates the average points per team and then applies the `RANK()` window function to assign a scoring rank. This makes it possible to compare offensive performance across all teams in the dataset. The ranking highlights teams with the strongest scoring performance on average.
+
+
+**Query 5: Teams Scoring Above the Overall Team Average (CTE)**
+```{r echo = FALSE, message = FALSE}
+# Use a CTE to first compute team averages, then compare each team against the overall team-average baseline
+query5 <- dbGetQuery(con, "
+WITH team_avg AS (
+  SELECT
+    entity AS team_id,
+    ROUND(AVG(metric_value), 2) AS avg_points
+  FROM fact_events
+  WHERE metric_name = 'points'
+    AND source_id = 1
+  GROUP BY entity
+)
+SELECT
+  team_id,
+  avg_points
+FROM team_avg
+WHERE avg_points > (
+  SELECT AVG(avg_points)
+  FROM team_avg
+)
+ORDER BY avg_points DESC;
+")
+kable(query5)
+
+```
+This query uses a common table expression (CTE) to calculate the average points scored by each team. It then compares each team’s average against the overall average of all team averages and keeps only those above the league-wide average. This helps identify teams that perform better than the overall offensive baseline in the dataset.
+
+
+**Query 6: Teams with Games Above Their Own Average**
+
+
+```{r echo = FALSE, message = FALSE}
+# Use a correlated subquery to count how many games each team scored above its own average
+query6 <- dbGetQuery(con, "
+SELECT
+  f.entity AS team_id,
+  COUNT(*) AS above_avg_games
+FROM fact_events f
+WHERE f.metric_name = 'points'
+  AND f.source_id = 1
+  AND f.metric_value > (
+    SELECT AVG(f2.metric_value)
+    FROM fact_events f2
+    WHERE f2.entity = f.entity
+      AND f2.metric_name = 'points'
+      AND f2.source_id = 1
+  )
+GROUP BY f.entity
+ORDER BY above_avg_games DESC
+LIMIT 10;
+")
+
+kable(query6)
+
+```
+
+This query uses a correlated subquery to count how many times each team scored above its own average. For each row in the outer query, the inner query calculates that specific team's average points using the same dataset. The outer query then counts how many games each team exceeded this average. The results are sorted to show the teams with the highest number of above-average performances, highlighting teams with consistently strong offensive output.
+
+
+
+## Part F: SQL Reporting & Visuals
+
+**Average Points Per Game by Year**
+
+```{r echo = FALSE, message = FALSE}
+# Plot the year-level scoring trend based on query2 results
+ggplot(query2, aes(x = year, y = avg_points)) +
+  geom_line() +
+  geom_point() +
+  labs(
+    title = "Average Points Per Game by Year",
+    x = "Year",
+    y = "Average Points"
+  )
+```
+
+This line chart shows how average team scoring has changed over time. The results suggest a general upward trend in offensive output, indicating that NBA games have become more scoring-oriented in recent years.
+
+
+
+**Distribution of Points Scored: Home vs Away Games**
+
+```{r echo = FALSE, message = FALSE}
+# Pull home and away scoring values from SQLite for visualization
+box_df <- dbGetQuery(con, "
+SELECT 
+  metric_value,
+  CASE 
+    WHEN notes LIKE 'home%' THEN 'home'
+    WHEN notes LIKE 'away%' THEN 'away'
+  END AS game_side
+FROM fact_events
+WHERE metric_name = 'points'
+  AND source_id = 1
+  AND (notes LIKE 'home%' OR notes LIKE 'away%')
+")
+
+# Compare the full distribution of points in home vs away games
+ggplot(box_df, aes(x = game_side, y = metric_value, fill = game_side)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(
+    title = "Distribution of Points Scored: Home vs Away Games",
+    x = "Game Side",
+    y = "Points Scored"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "none")
+```
+
+This boxplot compares the distribution of points scored by teams in home and away games. While the overall distributions are quite similar, home teams show a slightly higher median score and a marginally higher upper range. This suggests that there is a modest home-court advantage, although the effect is not very large. The presence of outliers in both groups also indicates that scoring can vary significantly from game to game.
+
+
+
+## Part H: Modeling & Evaluation
+
+### Modeling Question
+
+The goal of this model is to predict how many points a team will score in a game based on whether the team is playing at home, the year of the game, and the team identity.
+
+### Variables
+
+**Target variable:**
+
+- points
+
+**Predictors:**
+
+- is_home
+
+- year
+
+- team_id
+
+```{r echo = FALSE, message = FALSE}
+# Build the modeling dataset directly from SQL
+# Each row is one team-game observation from the CSV source
+model_df <- dbGetQuery(con, "
+SELECT
+  f.entity AS team_id,
+  d.year,
+  d.month,
+  f.metric_value AS points,
+  CASE
+    WHEN f.notes LIKE 'home%' THEN 1
+    ELSE 0
+  END AS is_home
+FROM fact_events f
+JOIN dim_date d
+  ON f.date_id = d.date_id
+WHERE f.metric_name = 'points'
+  AND f.source_id = 1
+")
+
+head(model_df)
+summary(model_df)
+```
+The modeling dataset `model_df` was created directly from SQLite using SQL. It contains one row per team-game observation from the CSV source.
+
+```{r echo = FALSE, message = FALSE}
+# Convert predictors to factors so the regression treats them as categories
+model_df$team_id <- as.factor(model_df$team_id)
+model_df$is_home <- as.factor(model_df$is_home)
+```
+
+```{r echo = FALSE, message = FALSE}
+# Create an 80/20 train-test split with a fixed random seed
+set.seed(47762)
+
+train_index <- sample(seq_len(nrow(model_df)), size = 0.8 * nrow(model_df))
+
+train_df <- model_df[train_index, ]
+test_df  <- model_df[-train_index, ]
+```
+The data was split into training and testing sets using an 80/20 split with seed 47762.
+
+```{r echo = FALSE, message = FALSE, warning=FALSE}
+# Fit a multiple linear regression model,points is the target variable
+model <- lm(points ~ is_home + year + team_id, data = train_df)
+summary(model)
+```
+
+
+```{r echo = FALSE, message = FALSE}
+# Generate predicted points for the test dataset
+pred <- predict(model, newdata = test_df)
+```
+
+
+```{r echo = FALSE, message = FALSE}
+# Keep only valid observations for evaluation
+valid_idx <- !is.na(test_df$points) & !is.na(pred)
+
+# RMSE measures the average prediction error in points
+rmse <- sqrt(mean((test_df$points[valid_idx] - pred[valid_idx])^2))
+
+# Compute test-set R-squared manually
+ss_res <- sum((test_df$points[valid_idx] - pred[valid_idx])^2)
+ss_tot <- sum((test_df$points[valid_idx] - mean(test_df$points[valid_idx]))^2)
+r_squared <- 1 - ss_res / ss_tot
+
+# Present evaluation metrics in a table
+evaluation_df <- data.frame(
+  Metric = c("RMSE", "R-squared"),
+  Value = c(round(rmse, 2), round(r_squared, 3))
+)
+
+kable(evaluation_df)
+
+```
+
+The model was evaluated using RMSE and R-squared on the test dataset. The RMSE is approximately 12.21, indicating that the model's predictions are off by about 12 points on average.
+
+The R-squared value is 0.169, meaning that the model explains about 17% of the variation in points scored. This suggests that while the model captures some general patterns, a large portion of the variation remains unexplained.
+
+The similar R-squared values between the training and testing datasets indicate that the model generalizes reasonably well and is not overfitting.
+
+
+```{r echo = FALSE, message = FALSE}
+# Create a comparison dataset for plotting
+plot_df <- data.frame(
+  actual = test_df$points,
+  predicted = pred
+)
+
+# Compare actual vs predicted values
+ggplot(plot_df, aes(x = actual, y = predicted)) +
+  geom_point(alpha = 0.4) +
+  geom_abline(slope = 1, intercept = 0, color = "red", linetype = "dashed") +
+  labs(
+    title = "Actual vs Predicted Points",
+    x = "Actual Points",
+    y = "Predicted Points"
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+This plot compares the actual points scored with the predicted points from the regression model. If the model were perfectly accurate, all points would lie on the red dashed line. In this case, the points show a positive relationship, but the predictions are concentrated in a narrower range than the actual values. This indicates that the model captures general scoring trends but tends to underpredict high-scoring games and overpredict low-scoring games.
+
+
+### Interpretation
+
+The model suggests that home-court status, year, and team identity are all related to scoring. Home teams tend to score more, and scoring has generally increased over time. Team-level differences also contribute to variation in offensive performance. Overall, the model serves as a baseline and demonstrates general patterns in scoring, but more complex models and additional features would likely improve predictive performance.
+
+
+### Limitations
+
+This model is relatively simple and does not include other important predictors such as opponent strength, player availability, injuries, or pace of play. As a result, its predictive power is limited, and future models could be improved by including more detailed game-level and team-level features.
+
+
+## Conclusion
+
+In this project, I combined multiple data sources and integrated them into a SQLite database to analyze NBA team performance. The SQL analysis and visualizations showed clear trends, such as increasing scoring over time and a small home-court advantage.
+
+The regression model provided a basic prediction of team scoring, capturing some general patterns but leaving much variation unexplained. Overall, this project demonstrates how data ingestion, database design, and modeling can work together to generate insights from real-world sports data.
+
+## Appendix
+
+In this project, I used ChatGPT as a support tool to help me work through different parts of the assignment. First, I used it to find possible basketball data sources, including how to locate a CSV dataset and how to access NBA-related data through an API. It suggested me to find csv data on kaggle website, and introduced me to a public API (TheSportsDB), as well as how to retrieve JSON data from it in R.
+
+It also helped me understand how to design the SQLite database and organize my data into a fact table format. For example, I learned how to convert game-level data into team-level rows and how to connect different tables correctly. During the process, I used ChatGPT to debug my SQL and R code, especially when I had issues with duplicates, joins, or queries not working as expected. It also helped me with building my regression model, including how to split the data and evaluate the model using RMSE and R-squared. 
+
+I tested everything myself, made changes when needed, and made sure I understood how the code and results worked before including them in my final project.
+
+Here are some prompts I asked:
+
+
+**Prompt 1:** How do I find and use a public API for NBA-related JSON data in R?
+
+**Tool:** ChatGPT
+
+**Use:** This helped identify a public API source and provided a workflow for retrieving and caching JSON data.
+
+**What I changed:** I used TheSportsDB API, saved the raw JSON to the `data/` folder, selected only useful columns, and converted the API data into fact-table format.
+
+
+
+
+**Prompt 2:** How can I convert NBA game-level CSV data into a fact table format for SQLite?
+
+**Tool:** ChatGPT
+
+**Use:** This helped design the `fact_events` structure from the `games.csv` dataset.
+
+**What I changed:** I kept only the relevant columns, converted dates into `date_id`, and split each game into one home-team row and one away-team row.
+
+
+
+
+**Prompt 3:** Why does my SQL query return unexpected duplicate rows in the fact table?
+
+**Tool:** ChatGPT
+
+**Use:** This helped identify issues with duplicate records and provided guidance on grouping keys and validation queries.
+
+**What I changed:** I added a duplicate-check query using GROUP BY and HAVING COUNT(*) > 1, and ensured that each row in the fact table followed the uniqueness rule.
+
+
+```{r echo=FALSE}
+dbDisconnect(con)
+```

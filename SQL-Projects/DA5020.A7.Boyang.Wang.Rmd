@@ -1,0 +1,195 @@
+---
+title: "Build Regression Models"
+subtitle: "DA5020 / Regression 11.1"
+author: "Wang Boyang"
+date: "Spring 2026"
+output: pdf_document
+---
+
+
+## 2. Load the data from its URL.
+
+```{r}
+#Load from url
+url <- "https://s3.us-east-2.amazonaws.com/artificium.us/datasets/wine-quality-data.csv"
+df <- read.csv(url)
+head(df)
+```
+
+
+
+## 3. Identify outliers and use an appropriate strategy to mitigate their effect.
+
+I identified outliers in the numeric variables using the IQR rule. Values below Q1 - 1.5×IQR or above Q3 + 1.5×IQR were treated as outliers.
+
+To handle them, I used the capping approach. I replaced values outside the acceptable range with the lower or upper boundary. 
+I used this method because it reduces the impact of extreme values on the regression model while keeping all observations in the dataset.
+```{r}
+#copy the original data
+df_clean <- df
+
+vars <- c("fixed.acidity", "residual.sugar", "pH", "sulphates", "alcohol")
+for (v in vars) {
+  #set lower and upper boundary.
+  Q1 <- quantile(df_clean[[v]], 0.25, na.rm = TRUE)
+  Q3 <- quantile(df_clean[[v]], 0.75, na.rm = TRUE)
+  #IQR
+  IQR_val <- Q3 - Q1
+  #lower bound value
+  lower <- Q1 - 1.5 * IQR_val
+  #upper bound value
+  upper <- Q3 + 1.5 * IQR_val
+  
+  #replace outliers
+  df_clean[[v]][df_clean[[v]] < lower] <- lower
+  df_clean[[v]][df_clean[[v]] > upper] <- upper
+}
+
+summary(df_clean)
+```
+
+
+## 4. Identify and impute missing values by using the median based on the type of wine
+Missing values were imputed using the median for numeric variables and grouped by wine type.
+Since wine type may influence the distribution of variables, I performed the imputation separately for red and white wines. This ensures that the imputed values are more representative of each group.
+
+```{r}
+#copy the data from step 3
+df_missing <- df_clean
+
+vars <- c("fixed.acidity", "residual.sugar", "pH", "sulphates", "alcohol")
+for (v in vars) {
+  
+  # deal with type red
+  med_red <- median(df_missing[[v]][df_missing$type == "red"], na.rm = TRUE)
+  df_missing[[v]][df_missing$type == "red" & is.na(df_missing[[v]])] <- med_red
+  
+  # deal with type white
+  med_white <- median(df_missing[[v]][df_missing$type == "white"], na.rm = TRUE)
+  df_missing[[v]][df_missing$type == "white" & is.na(df_missing[[v]])] <- med_white
+}
+# check missing values
+colSums(is.na(df_missing))
+```
+
+## 5. Encode any categorical variables using one-hot encoding.
+
+The categorical variable `type` was converted into a factor. This allows the model to automatically create dummy variables, with one category used as the reference group. The dataset contains three categories: red, white, and a small number of rose observations. 
+```{r}
+df_final <- df_missing
+df_final$type <- as.factor(df_final$type)
+summary(df_final)
+```
+
+## 6. Build a full regression model using all features to predict wine quality
+```{r}
+model <- lm(quality ~ ., data = df_final)
+summary(model)
+```
+For wine type, red is used as the baseline group. White wine has a positive and significant effect, so it tends to have a higher quality score than red wine. Rose wine also has a positive coefficient, but it is not significant, so we cannot say it is clearly different from red wine.
+
+The regression results show that some variables are important in predicting wine quality, such as residual sugar, sulphates, alcohol, and typewhite because their p-values are less than 0.05. This means they have a clear relationship with wine quality. On the other hand, fixed acidity, pH, and typerose are not statistically significant since their p-values are greater than 0.05.
+
+
+The overall model is statistically significant because the p-value of the F-statistic is very small. This shows that the model is useful for predicting wine quality.
+
+The Adjusted R-squared is about 0.23, that means the model explains around 23% of the variation in wine quality. This is not very high, so there may be other factors that also affect wine quality.
+
+
+## 7. Use step-wise backward elimination of non-significant coefficients and associated variables
+
+fixed acidity and pH are not statistically significant.
+```{r}
+
+model_reduced <- lm(
+  quality ~ residual.sugar + sulphates + alcohol + type,
+  data = df_final
+)
+summary(model_reduced)
+```
+Based on the full model, fixed acidity and pH were not statistically significant, so they were removed. Although the coefficient for rose wine was not significant, the variable type was kept because white wine is significant.
+The final model includes residual sugar, sulphates, alcohol, and type, which are more important predictors of wine quality.
+
+
+## 8. State the model obtained in (7) as an equation
+
+$$
+quality = 1.316 
++ 0.023 \cdot residual.sugar 
++ 0.883 \cdot sulphates 
++ 0.355 \cdot alcohol 
++ 0.389 \cdot typerose 
++ 0.254 \cdot typewhite
+$$
+
+
+
+## 9. Calculate the RMSE for the regression model from (7)
+
+```{r}
+rmse <- sqrt(mean((df_final$quality - predict(model_reduced))^2))
+rmse
+```
+The RMSE is 0.765.
+This means the model’s predictions are usually off by about 0.765 in quality score. Since wine quality ranges from 3 to 9, the model is fairly accurate but not perfect.
+
+
+
+## 10. For a wine with the following characteristics, predict its quality using the regression model from (7):
+
+The fixed.acidity and pH are non-significant coefficients, so they are not included in the prediction.. 
+```{r}
+# the new wine data
+new_wine <- data.frame(
+  residual.sugar = 1.84,
+  sulphates = 0.49,
+  alcohol = 8.6,
+  type = "white"
+)
+
+# predict its quality
+predicted_quality <- predict(model_reduced, newdata = new_wine)
+predicted_quality
+```
+The predicted wine quality is about 5.10. This means the model estimates that this wine has a quality score slightly above 5.
+
+
+## 11. For the prediction from (10), calculate the 95% confidence interval using the predict() function.
+
+```{r}
+predict_CI <- predict(model_reduced, newdata = new_wine, interval = "confidence")
+predict_CI
+```
+The 95% confidence interval is approximately (5.045, 5.146).
+
+
+
+
+## 12. Evaluate the distribution of the residuals using a Q-Q plot as well as the Shapiro-Wilk Test and comment on the result.
+
+Q-Q plot for normality check:
+```{r}
+qqnorm(residuals(model_reduced))
+qqline(residuals(model_reduced), col = "red")
+```
+
+Shapiro-Wilk test for normality (first 5000 data):
+```{r}
+shapiro.test(residuals(model_reduced)[1:5000])
+```
+The Q-Q plot shows that most residuals lie close to the straight line, indicating approximate normality. However, there are clear deviations at the tails, suggesting that the residuals are not perfectly normally distributed.
+
+The Shapiro-Wilk test was performed on a sample of first 5000 residuals since the dataset is too large. The test gives a p-value less than 0.05, indicating that the residuals are not normally distributed.
+
+Although the residuals are not strictly normal, the deviation is mainly at the tails and is common in real-world data. Therefore, the model is still acceptable for analysis.
+
+
+
+
+## Appendix:
+
+In this HW. I used the Prerequisite Lessons 'Multiple Regression: A Primer' on canvas as my entire instructions. For some confused steps, I asked AI tools for help.
+I asked Chatgpt for understanding one-hot encoding. It suggest and explains the 'as.factor' method for converting the wine type from categorical variable into a factor. In R, the `lm()` function automatically performs one-hot encoding for factor variables by creating dummy variables internally. One category is used as the reference level, and the remaining categories are represented as binary variables. So, I use this method. 
+
+In step 8, I tried to embed my hand writting picture, but there was error when I knitted as pdf. So, I used LaTeX to embed functions with the instructions from chatGPT.  
+

@@ -1,0 +1,73 @@
+---
+title: "DA5020 Descriptive Analytics"
+author: "Wang Boyang"
+date: "2026-01-16"
+output: pdf_document
+---
+## Descriptive Stats & Normality
+```{r}
+df.wines <- read.csv("whitewines-1.csv", stringsAsFactors = FALSE)
+median_rs <- median(df.wines$residual.sugar)
+trim_rs   <- mean(df.wines$residual.sugar, trim = 0.10)
+sd_rs     <- sd(df.wines$residual.sugar)
+norm_rs   <- ifelse(shapiro.test(df.wines$residual.sugar)$p.value > 0.05, "Yes", "No")
+
+median_al <- median(df.wines$alcohol)
+trim_al   <- mean(df.wines$alcohol, trim = 0.10)
+sd_al     <- sd(df.wines$alcohol)
+norm_al   <- ifelse(shapiro.test(df.wines$alcohol)$p.value > 0.05, "Yes", "No")
+
+median_su <- median(df.wines$sulphates)
+trim_su   <- mean(df.wines$sulphates, trim = 0.10)
+sd_su     <- sd(df.wines$sulphates)
+norm_su   <- ifelse(shapiro.test(df.wines$sulphates)$p.value > 0.05, "Yes", "No")
+
+median_q  <- median(df.wines$quality)
+trim_q    <- mean(df.wines$quality, trim = 0.10)
+sd_q      <- sd(df.wines$quality)
+norm_q    <- ifelse(shapiro.test(df.wines$quality)$p.value > 0.05, "Yes", "No")
+
+results <- data.frame(
+  Variable = c("residual.sugar","alcohol","sulphates","quality"),
+  Median = c(median_rs, median_al, median_su, median_q),
+  TrimmedMean = c(trim_rs, trim_al, trim_su, trim_q),
+  SD = c(sd_rs, sd_al, sd_su, sd_q),
+  Normal = c(norm_rs, norm_al, norm_su, norm_q)
+)
+
+results
+```
+
+## Correlation Analysis
+```{r}
+wine.sub <- df.wines[,c("residual.sugar","alcohol","sulphates","quality")]
+round(cor(wine.sub, method = "spearman"), 3)
+```
+
+"The Spearman correlation between alcohol and quality is moderately positive (approximately 0.44), that means that wines with higher alcohol  usually have higher quality ratings. This suggests that alcohol level may be related to wine quality, but it is not the only one. "
+
+
+## Swill Coefficient
+```{r}
+df.wines$swill <- (df.wines$alcohol * df.wines$sulphates) / df.wines$residual.sugar
+swill_cor <- cor(df.wines$swill, df.wines$quality, method = "pearson")
+swill_cor
+```
+*The Pearson correlation between the swill coefficient and quality is `r round(swill_cor, 3)`.  
+This value is positive, indicating that higher values of the swill-coefficient are slightly associated with higher quality ratings.*
+
+
+The Pearson correlation coefficient is defined as:
+
+\[
+r = \frac{\sum (x_i - \bar{x})(y_i - \bar{y})}
+         {\sqrt{\sum (x_i - \bar{x})^2 \sum (y_i - \bar{y})^2}}
+\]
+
+
+
+## Appendix:
+
+For the Descriptive Stats & Normality part. I was tried to use for loop to create the final table, but it always run errors. So, I use the Chatgpt to help me find where the errors and why it was wrong. But I still cannot fully understand them. Thus, I created each column one by one, and put them together. 
+
+And for the Swill Coefficient part. I used the Chatgpt to help me understand the LaTeX code in R markdown. 

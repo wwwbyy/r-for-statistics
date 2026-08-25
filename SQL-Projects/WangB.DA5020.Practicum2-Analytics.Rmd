@@ -1,0 +1,180 @@
+---
+title: "Hospital Data Analytics & Reporting"
+subtitle: "DA5020 / Practicum II"
+author: "Wang Boyang"
+date: "Spring 2026"
+output: html_document
+---
+
+
+```{r message=FALSE, echo = FALSE}
+library(DBI)
+library(RSQLite)
+library(kableExtra)
+library(ggplot2)
+```
+
+
+```{r echo = FALSE}
+con <- dbConnect(SQLite(), "hospital-beds.sqlitedb")
+```
+
+## Analysis of Medical Facilities
+
+```{r echo = FALSE}
+# Query the database to get all values
+stats <- dbGetQuery(con, "
+SELECT
+COUNT(*) AS institutions,
+SUM(TTL_LICENSED) AS licensed,
+SUM(TTL_STAFFED) AS staffed
+FROM FACILITY
+")
+
+# extract values 
+institutions <- stats$institutions
+licensed <- stats$licensed
+staffed <- stats$staffed
+# calculate the percentage
+pct <- round(staffed/licensed*100, 2)
+
+# count the number with more than 100 staffed beds
+large_hosp <- dbGetQuery(con, "
+SELECT COUNT(*) AS n
+FROM FACILITY
+WHERE TTL_STAFFED > 100
+")$n
+```
+**We have analyzed `r institutions` medical institutions having a total of `r licensed` licensed beds. However, not all beds are staffed. In fact, only `r pct`% of all licensed beds are staffed. There are `r large_hosp` institutions that have more than 100 staffed beds. The table below summarizes key information:**
+
+
+```{r echo = FALSE}
+# create summary table 
+summary_df <- dbGetQuery(con, "
+  SELECT
+    COUNT(*) AS 'Total Number of Institutions',
+    SUM(TTL_LICENSED) AS 'Total Number of Licensed Beds',
+    SUM(TTL_STAFFED) AS 'Total Number of Staffed Beds',
+    ROUND(AVG(TTL_STAFFED), 2) AS 'Average Number of Staffed Beds'
+  FROM FACILITY
+")
+
+kable(summary_df, format = "html", caption = "Summary of Medical Facilities") %>%
+  kable_styling(full_width = FALSE)
+```
+
+**The chart below shows the distribution of beds:**
+
+```{r echo = FALSE}
+# query different bed numbers 
+bed_totals <- dbGetQuery(con, "
+SELECT
+  SUM(TTL_LICENSED) AS Licensed,
+  SUM(TTL_CENSUS) AS Census,
+  SUM(TTL_STAFFED) AS Staffed
+FROM FACILITY
+")
+
+# convert to 2 column table
+bed_long <- data.frame(
+  Type = c("Licensed", "Census", "Staffed"),
+  Beds = as.numeric(bed_totals[1,])
+)
+
+# create pie chart
+ggplot(bed_long, aes(x = "", y = Beds, fill = Type)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y") +
+  labs(title = "Distribution of Beds") +
+  theme_void()
+```
+
+**The breakdown of beds across the different types of beds is shown below:**
+
+```{r echo = FALSE}
+bed_type_summary <- dbGetQuery(con, "
+  SELECT
+    bc.CATEGORY AS Category,
+    bc.DESCR AS Description,
+    SUM(bf.LICENSED) AS Licensed_Beds,
+    SUM(bf.CENSUS) AS Census_Beds,
+    SUM(bf.STAFFED) AS Staffed_Beds
+  FROM BED_FACTS bf
+  JOIN BED_CATEGORIES bc
+    ON bf.CATID = bc.CATID
+  GROUP BY bc.CATEGORY, bc.DESCR
+  ORDER BY Staffed_Beds DESC
+")
+
+kable(bed_type_summary, format = 'html', caption = 'Beds by Category') %>%
+  kable_styling(full_width = FALSE)
+```
+
+
+
+**The top 10 facilities with the most staffed beds are listed below, along with the number of beds:**
+
+```{r echo = FALSE}
+# query top 10 facilities with most staffed beds
+top10_facilities <- dbGetQuery(con, "
+  SELECT
+    NAME AS Facility,
+    TTL_STAFFED AS Staffed_Beds
+  FROM FACILITY
+  ORDER BY TTL_STAFFED DESC, NAME ASC
+  LIMIT 10
+")
+
+kable(top10_facilities, format = 'html', caption = 'Top 10 Facilities by Staffed Beds') %>%
+  kable_styling(full_width = FALSE)
+```
+
+
+
+**The table below shows the names of the institutions with the most number of staffed beds per type of bed:**
+
+```{r echo = FALSE}
+top_facility_by_type <- dbGetQuery(con, "
+  SELECT
+    bc.CATEGORY AS Category,            
+    bc.DESCR AS Description,
+    f.NAME AS Facility,
+    bf.STAFFED AS Staffed_Beds
+  FROM BED_FACTS bf
+  JOIN BED_CATEGORIES bc
+    ON bf.CATID = bc.CATID
+  JOIN FACILITY f
+    ON bf.IMSID = f.IMSID
+  WHERE (bf.CATID, bf.STAFFED) IN (
+    SELECT
+      CATID,
+      MAX(STAFFED)
+    FROM BED_FACTS
+    GROUP BY CATID
+  )
+  ORDER BY bc.CATEGORY
+")
+
+kable(top_facility_by_type, format = 'html',
+      caption = 'Facility with the Highest Staffed Beds in Each Bed Category') %>%
+  kable_styling(full_width = FALSE)
+```
+
+
+
+```{r echo = FALSE}
+dbDisconnect(con)
+```
+
+
+
+## Appendix
+
+ChatGPT were used during this project to help me understand the dataframe and the database.
+Chatgpt helpedme on how to use RCurl to handle the URL.
+In part II, I parsed the xml file first. Chatgpt helped me understand and give me examples on how to combine data extracted from XML into an empty dataframe. Then I started to create dataframes and used dbWriteTable() to write data into database with the instructions from course materials. 
+Chatgpt provided guidance on using rbind() method to store the data I got from xml into empty dataframe. 
+
+When I finished Part II, I checked the tables and noticed that there were missing values and NA values in the bed category table. ChatGPT suggested cleaning the data before extracting the information from the XML file. After reviewing the suggestion, I skipped the empty categories and ignore missing values when calculate the total beds.
+
+In Part III, Chatgpt helped review SQL queries and provided suggestions for designing the report.

@@ -1,0 +1,66 @@
+---
+title: "DA5020 Assignment 2"
+author: "Wang Boyang"
+date: "Spring 2026"
+output: pdf_document
+---
+## 2. Generate csv file
+This is the URL of the generation of csv file: 
+https://chatgpt.com/s/t_6974431b54ec8191bd3b2ce393ff3b6f
+
+## 3. Set the seed
+```{r}
+set.seed(99876)
+```
+
+## 4. Read AI-generated csv file
+```{r}
+df<- read.csv("athletes_by_country.csv",stringsAsFactors = FALSE)
+df$Practice<-NA
+df$Jump1<-NA
+df$Jump2<-NA
+df$Jump3<-NA
+df$AvgJump<-NA
+df$DNC<-FALSE
+```
+
+## 5. Complete the jump or not
+```{r}
+df$DNC <- runif(nrow(df))<0.0438
+```
+
+## 6. Generate practice and the three competition jumps
+```{r}
+df$Practice <- rnorm(nrow(df),mean=111.2,sd=10)
+df$Jump1 <- rnorm(nrow(df),mean=111.2,sd=10)
+df$Jump2 <- rnorm(nrow(df),mean=111.2,sd=10)
+df$Jump3 <- rnorm(nrow(df),mean=111.2,sd=10)
+```
+
+## 7. Replace the value that less than the K-point
+```{r}
+df$Jump1[df$Jump1 < 90] <- 0
+df$Jump2[df$Jump2 < 90] <- 0
+df$Jump3[df$Jump3 < 90] <- 0
+```
+
+## 8. Calculate the AvgJump
+```{r}
+df$AvgJump <- (df$Jump1+df$Jump2+df$Jump3)/3
+```
+
+## 9. Save as a csv file
+```{r}
+write.csv(df,"synth-jumps-WangB.csv",row.names = FALSE)
+```
+
+## 10. Calculate and print out the overall average of all jumps 
+```{r}
+cat("mean of all jumps:" , round(mean(c(df$Practice, df$Jump1, df$Jump2, df$Jump3)),1))
+```
+
+## Appendix:
+
+I used Chatgpt to help me check the format of my code. It said some of the format were not "perfect".
+For example, I set the initial column value of my dataframe as "0". It said it is better to set them as "NA". So, I changed them to NA.
+Then it said it is better to add "stringsAsFactors = FALSE" for the read csv instruction to avoid the R that read the character variables as factors, and add "row.names = FALSE" for the output instruction to avoid the row name. So, I added them into my code. 

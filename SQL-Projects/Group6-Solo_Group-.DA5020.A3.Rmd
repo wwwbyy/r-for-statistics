@@ -1,0 +1,137 @@
+---
+title: "Explore Obesity Data"
+subtitle: "DA5020/Assignment A3"
+author: "Wang Boyang"
+date: "01/30/2026"
+output: pdf_document
+---
+
+## Load required libraries
+```{r setup, message=FALSE, warning=FALSE}
+library(dplyr)
+library(knitr)
+```
+##  Q1 - Setup & Import
+```{r}
+df.full <- read.csv("http://artificium.us/datasets/ObesityPredictionData-Modified.csv", 
+  stringsAsFactors = FALSE) |> tibble::as_tibble()
+df.full
+```
+
+## Q2 - Cleaning & Missing Values
+Fill the missing Height
+```{r}
+df.clean <- df.full %>% select(-CH2O, -SCC, -FAF, -TUE, -CALC)
+df_Height <- df.clean %>% group_by(Gender) %>% 
+  summarise(high_trimmed = mean(Height, trim = 0.05, na.rm = TRUE))
+mutate_Height <- df.clean %>% 
+  left_join(df_Height, by = "Gender") %>% 
+  mutate(Height = ifelse(is.na(Height), high_trimmed, Height))
+```
+
+Fill the missing Age
+```{r}
+df_Age <- mutate_Height %>% group_by(Gender) %>% 
+  summarise(median_age = median(Age, na.rm=TRUE))
+mutate_Age <- mutate_Height %>% 
+  left_join(df_Age, by = "Gender") %>% 
+  mutate(Age = ifelse(is.na(Age), median_age, Age))
+```
+
+Report remaining missing values by column.
+```{r}
+df.clean <- mutate_Age %>%
+  select(-high_trimmed, -median_age)
+df.clean %>% summarise(across(everything(), ~sum(is.na(.)))) 
+```
+
+## Q3 - Outliers & BMI
+Remove rows where Weight is more than ±2.5 SD from the mean.
+```{r}
+#compute mean and sd
+mu <- mean(df.clean$Weight, na.rm = TRUE)
+sigma <- sd(df.clean$Weight, na.rm = TRUE)
+low <- mu - 2.5*sigma
+high <- mu + 2.5* sigma
+#calculate how many row before filter.
+row_before <- nrow(df.clean)
+#filter the row according to the Weight
+df.clean <- df.clean %>% filter(Weight >= low & Weight <= high)
+#Calculate how many row after filter
+row_after <- nrow(df.clean)
+```
+
+Add a BMI column: weight_kg / height_m^2.
+```{r}
+df.clean <- df.clean %>% mutate(BMI = Weight / (Height^2))
+```
+
+Report how many rows were deleted and the average BMI:
+```{r}
+# How many row were deleted:
+row_del <- row_before - row_after
+#Calculate the average BMI:
+avg_BMI <- mean(df.clean$BMI)
+#Report Both of them:
+```
+There are `r row_del` rows were removed, and the average BMI is `r avg_BMI`
+
+## Q4 - Sampling & Height Comparison
+```{r}
+#set  seed 44376
+set.seed(44376)
+#Random 40% subset
+df.partial <- df.clean %>% sample_frac(0.4)
+#Calculate the mean height for bots df.clean and df.partial:
+clean_mean <- mean(df.clean$Height)
+partial_mean <- mean(df.partial$Height)
+```
+The mean height in the "df.clean" data set is : `r clean_mean`
+
+The mean height in the "df.partial" data set is : `r partial_mean`
+
+```{r}
+#calculate and print CI for both df.clean and df.partial:
+clean_CI <- t.test(df.clean$Height)$conf.int
+partial_CI <- t.test(df.partial$Height)$conf.int
+```
+The 95% CI for the "df.clean" data set is: [`r clean_CI`]
+
+The 95% CI for the "df.partial" data set is: [`r partial_CI`]
+
+**The two means are  similar, and their 95% CI overlapped. This indicates the random subset provides a representative estimate of the population mean height**
+
+## Q5 - Summaries & Correlation
+```{r}
+#calculate how many patients
+patients <- nrow(df.clean)
+# calculate the percentage of gender:
+gender_count <- count(df.clean, Gender) %>% mutate(Percentage = n / patients * 100)
+```
+This dataset has totally `r patients` patients. The amount of Male is `r gender_count$n[gender_count$Gender == "Male"]`, which takes `r round(gender_count$Percentage[gender_count$Gender == "Male"])`%, and the amount of Female is `r gender_count$n[gender_count$Gender == "Female"]`, which takes `r round(gender_count$Percentage[gender_count$Gender == "Female"])`%.
+
+```{r}
+#Calculate for obesity table:
+obesity_table <- df.clean %>%
+  filter(Obesity %in% c("Overweight_Level_I", "Overweight_Level_II")) %>%
+  group_by(Gender, Obesity) %>%
+  summarise(Count = n(), .groups = "drop")
+
+kable(obesity_table, caption = "Counts of Type I and Type II Obesity by Gender")
+```
+Calculate the Pearson correlation between Age and BMI
+```{r}
+cor <- cor.test(df.clean$Age, df.clean$BMI, method = "pearson")
+cor
+```
+The Pearson correlation between Age and BMI is **`r cor$estimate`**.This correlation is **positive**. 
+
+The approximate size of the correlation is about **0.26**. 
+
+The p-value is **`r cor$p.value`**
+
+
+## Appendix:
+For this HW, I used the Chatgpt to help me understand the some meaning of the problems. Like the Q3, remove rows where Weight is more than ±2.5 SD from the mean. I thought it was saying to conclude if the SD is 2.5 higher or lower than the mean. So, I found I cannot get the correct answer. AI helped me understand it was saying the mean +- 2.5*SD. The Chatgpt helped me understand the concept of the last question - the correlation, its approximate size, and the p-value. And I use AI to help me understand some comsept of the Notes & Hints. For example for the Q5 Hint, Gender counts: count(df.clean, Gender);
+
+Also, I wrote almost all the instruction in one line in each chunk, and I found it was unable to print instructions completely in pdf file. So, I used AI to help me check the format and changed them.

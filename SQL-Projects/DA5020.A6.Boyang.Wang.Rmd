@@ -1,0 +1,174 @@
+---
+title: "Build Forecasting Models"
+subtitle: "DA5020 / Assignment 10.1"
+author: "Wang Boyang"
+date: "Spring 2026"
+output: pdf_document
+---
+
+```{r message=FALSE, echo=FALSE}
+library(ggplot2)
+```
+
+## 2.Load the data from its URL, then sort the data from least recent to most recent so that the most recent data point is the last row in the dataframe. 
+
+```{r message=FALSE, echo=FALSE}
+#Load from url
+url <- "https://s3.us-east-2.amazonaws.com/artificium.us/datasets/WaterUsage-02-22-to-11-24.csv"
+df <- read.csv(url)
+```
+
+```{r message=FALSE, echo=FALSE}
+
+#Ordered by newest month and year
+df <- df[order(df$Year, df$Month), ]
+```
+
+
+
+```{r message=FALSE, echo=FALSE}
+df$time <- 1:nrow(df)
+df$date <- as.Date(paste(df$Year, df$Month, "01", sep = "-"))
+head(df)
+```
+I created a time index to represent the order of the observations so that the regression model can get trends over time. I also created a date variable to make the time series easier to see
+
+## 3.Visualize the time series data in a line graph using ggplot
+
+```{r message=FALSE, echo=FALSE}
+ggplot(df, aes(x = date, y = Avg.Daily.Water.Use.in.Liters)) +
+  geom_line(color = "green") + geom_point(color = "yellow") +
+  labs(
+    title = "Average Daily Water Use",
+    subtitle = "Data from Feb 2022 to Nov 2024",
+    x = "Date",
+    y = "Average Daily Water Use (Liters)"
+  )
+```
+
+
+From the plot, we can see that water usage changes over time. There is no clear long-term trend, but there are some short-term fluctuations. Based on this, a linear model and a weighted moving average are both suitable for making forecasts. Seasonal models may not be appropriate because the data does not show a clear and consistent seasonal pattern.
+
+
+## 4.Build a linear trend line (regression) forecasting model.
+
+```{r message=FALSE, echo=FALSE}
+line <- lm(Avg.Daily.Water.Use.in.Liters ~ time, data = df)
+
+df$predict <- predict(line)
+head(df)
+```
+
+## 5.Evaluate the MSE of the linear model 
+```{r message=FALSE, echo=FALSE}
+mse <- mean((df$Avg.Daily.Water.Use.in.Liters - df$predict)^2)
+mse
+```
+The MSE of the linear regression model is 45004.34. This value represents the average squared difference between the predicted and actual values. Although the number may appear large, it is expected because the errors are squared. The MSE will be useful for comparing this model with other forecasting methods.
+
+
+
+## 6. (10 pts) Build a four-month weighted moving average forecasting model with weights of (0.6, 0.2, 0.1, 0.1) where the left-most weight is for the most recent month.
+
+I used a weighted moving average model with more weight on recent data. This helps capture short-term changes better than older observations.
+```{r message=FALSE, echo=FALSE}
+y <- df$Avg.Daily.Water.Use.in.Liters
+weighted <- rep(NA, length(y))
+
+for (i in 5:length(y)) {
+  weighted[i] <- 0.6 * y[i - 1] +
+                 0.2 * y[i - 2] +
+                 0.1 * y[i - 3] +
+                 0.1 * y[i - 4]
+}
+
+df$weighted_predict <- weighted
+head(df)
+```
+
+The first four observations do not have predictions because there is not enough historical data.
+
+
+
+
+## 7.Evaluate the MSE of the model built in (6)
+```{r message=FALSE, echo=FALSE}
+weight_mse <- mean((df$Avg.Daily.Water.Use.in.Liters - df$weighted_predict)^2, na.rm = TRUE)
+weight_mse
+```
+The MSE of the weighted moving average model is 48002.31. This value represents the average squared difference between the predicted and actual values. The first four observations were excluded from the calculation because there was no data. 
+
+
+
+
+## 8. Compare the two models and discuss in markdown; provide a table of the MSE values
+
+```{r message=FALSE, echo=FALSE}
+table <- data.frame(
+  Model = c("Linear Regression", "Weighted Moving Average"),
+  MSE = c(mse, weight_mse)
+)
+table
+```
+
+Compared to the weighted moving average model(48002.31) , this linear model(45004.34) is lower, that means the linear model is better than the weighted moving average model for this dataset.
+
+
+## 9.Build an ensemble model.
+
+```{r message=FALSE, echo=FALSE}
+if (mse <= weight_mse) {
+  df$ensemble_predict <- 0.7 * df$predict + 0.3 * df$weighted_predict
+} else {
+  df$ensemble_predict <- 0.3 * df$predict + 0.7 * df$weighted_predict
+}
+head(df)
+```
+
+I created a ensemble model to combine the linear model and weighted model to make the prediction more accurate. I use if statement to automatically chooses the correct model as data changed. 
+
+## 10. Calculate the MSE for the ensemble model 
+
+```{r message=FALSE, echo=FALSE}
+ensemble_mse <- mean((df$Avg.Daily.Water.Use.in.Liters - df$ensemble_predict)^2, na.rm = TRUE)
+ensemble_mse
+```
+The ensemble model has the lowest MSE (33285.01) among all models. This means it provides the most accurate predictions and shows that combining models can improve forecasting performance.
+
+
+## 11. Make a point forecast for the next time period
+```{r message=FALSE, echo=FALSE}
+# linear model prediction
+next_linear <- predict(line, newdata = data.frame(time = nrow(df) + 1))
+
+# Weighted moving average prediction
+y <- df$Avg.Daily.Water.Use.in.Liters
+n <- length(y)
+
+next_wma <- 0.6 * y[n] +
+            0.2 * y[n-1] +
+            0.1 * y[n-2] +
+            0.1 * y[n-3]
+
+# Ensembl model prediction
+if (mse <= weight_mse) {
+  next_ensemble <- 0.7 * next_linear + 0.3 * next_wma
+} else {
+  next_ensemble <- 0.3 * next_linear + 0.7 * next_wma
+}
+
+#Create a table
+forecast_table <- data.frame(
+  Model = c("Linear Model", "Weighted Moving Average", "Ensemble Model"),
+  Forecast_Next_Period = c(next_linear, next_wma, next_ensemble)
+)
+
+forecast_table
+```
+
+A point forecast for the next time period was generated using all three models. The linear model produces a lower estimate, while the weighted moving average gives a higher prediction because it focus on recent observations. The ensemble prediction gives a value that between the other two, because it combines information from both models and provides a more balanced prediction.
+
+
+## Appendix
+I used chatgpt to help me understand the conception of basic forecasting, including the linear regression model, weighted moving average model, ensemble model, and understanding MSE, etc.
+Also, I used chatgpt to help me understand the "Basic Time Series Forecasting" lesson on canvas. 

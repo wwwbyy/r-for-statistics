@@ -1,0 +1,331 @@
+---
+title: "Store XML in Persistent Tables"
+author: "Wang Boyang"
+date: "Spring2026"
+output: pdf_document
+---
+## Part 1: Extracting XML into Tabular Structure
+
+**Load libraries**
+```{r}
+library(XML)
+library(DBI)
+library(RSQLite)
+```
+
+2. **Load the XML document**
+```{r}
+xmlURI <- "http://artificium.us/assignments/80.xml/a-80-305/gen-xml/data/restaurantSales.xml"
+xmlDOM <- xmlParse(xmlURI, validate = F)
+```
+
+Check the structure 
+```{r}
+#check root node 
+root <- xmlRoot(xmlDOM)
+xmlName(root)
+#get all structure node
+txns <- getNodeSet(xmlDOM, "//txn")
+
+#the length of txn
+length(txns)
+
+#catch the structure
+cat(saveXML(txns[[1]]))
+```
+
+3. **Create a new SQLite database**
+```{r}
+db_file <- "WangB-XML-Data-DB.sqlitedb"
+con <- dbConnect(RSQLite::SQLite(), dbname = db_file)
+```
+
+4. **Create the tables following the schema**
+Create restaurants table
+```{r}
+#make sure there are no visits and restaurants table exist.
+
+dbExecute(con, "DROP TABLE IF EXISTS visits;")
+dbExecute(con, "DROP TABLE IF EXISTS restaurants;")
+
+dbExecute(con, "
+CREATE TABLE restaurants (
+  rid INTEGER PRIMARY KEY,
+  rname TEXT,
+  rcity TEXT,
+  rcountry TEXT
+)
+")
+```
+
+Create visits table
+```{r}
+dbExecute(con, "
+CREATE TABLE visits (
+  vid INTEGER PRIMARY KEY,
+  rid INTEGER,
+  vdate TEXT,
+  vamount REAL,
+  vtype TEXT,
+  wine TEXT,
+  cc TEXT,
+  amount REAL,
+  FOREIGN KEY (rid) REFERENCES restaurants(rid)
+)
+")
+```
+
+Make sure the two table were created successfully. 
+```{r}
+dbListTables(con)
+dbListFields(con, "restaurants")
+dbListFields(con, "visits")
+```
+
+5. **Parse the XML**
+
+check restaurant attribute
+```{r}
+cat(saveXML(txns[[1]][["restaurant"]]))
+```
+
+```{r}
+rid <- 1
+for (i in 1:length(txns)) {
+# Get the data
+  txn <- txns[[i]]
+  rnode <- txn[["restaurant"]]
+  rname <- xmlValue(rnode[["name"]])
+  rcity <- xmlValue(rnode[["city"]])
+  rcountry <- xmlValue(rnode[["country"]])
+  
+# check if the restaurant name exist or not
+  exists <- dbGetQuery(
+    con,
+    "SELECT rid FROM restaurants WHERE rname = ?", params = list(rname)
+  )
+  
+  if (nrow(exists) == 0) {
+    dbExecute(
+      con,
+      "INSERT INTO restaurants (rid, rname, rcity, rcountry)
+       VALUES (?, ?, ?, ?)",
+      params = list(rid, rname, rcity, rcountry)
+    )
+    
+    rid <- rid + 1
+  }
+}
+#check the result
+dbGetQuery(con, "SELECT * FROM restaurants;")
+```
+
+6. **Add visit information**
+
+check visit attribute
+```{r}
+cat(saveXML(txns[[1]][["visit"]]))
+```
+
+```{r}
+vid <- 1
+for (i in 1:length(txns)) {
+  txn <- txns[[i]]
+# get all restaurant name
+  rnode <- txn[["restaurant"]]
+  rname <- xmlValue(rnode[["name"]])
+
+# find the correspond rid
+  rid_row <- dbGetQuery(
+    con,
+    "SELECT rid FROM restaurants WHERE rname = ?",
+    params = list(rname)
+  )
+# take out rid
+  rid <- rid_row$rid[1]
+
+# find visit node
+  vnode <- txn[["visit"]]
+
+# Check if they dine in or take out
+  vtype <- xmlGetAttr(vnode, "type")
+
+# get and convert date: year-month-day
+  day   <- xmlValue(vnode[["date"]][["day"]])
+  month <- xmlValue(vnode[["date"]][["month"]])
+  year  <- xmlValue(vnode[["date"]][["year"]])
+  vdate <- sprintf("%04d-%02d-%02d",
+                 as.integer(year),
+                 as.integer(month),
+                 as.integer(day))
+
+# check if they orderd wine: (T for yes/ F for no)
+  wine <- ifelse(!is.null(vnode[["orderedWine"]]), "T", "F")
+
+# find payment node
+  payment <- txn[["payment"]]
+
+# total amount = food + tip
+  food <- as.numeric(xmlValue(payment[["amount"]]))
+  tip         <- as.numeric(xmlValue(payment[["tip"]]))
+  vamount     <- food + tip
+
+# get the type for card. If no card, use NA. 
+  cc_node <- payment[["cc"]]
+  cc <- if (!is.null(cc_node)) xmlGetAttr(cc_node, "card", default = NA) else NA
+
+# insert all values to the table
+  dbExecute(
+    con,
+    "INSERT INTO visits (vid, rid, vdate, vamount, vtype, wine, cc, amount)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    params = list(vid, rid, vdate, vamount, vtype, wine, cc, food)
+  )
+
+  vid <- vid + 1
+}
+# Show the first 10 records
+dbGetQuery(con, "SELECT * FROM visits LIMIT 10;")
+```
+7. **Display a table that lists the name of each restaurant**
+
+```{r}
+table_2023 <- dbGetQuery(con, "
+SELECT 
+    r.rname,
+    r.rcity,
+    COUNT(v.vid) AS total_visits,
+    SUM(v.vamount) AS total_spent
+FROM visits v
+JOIN restaurants r
+    ON v.rid = r.rid
+WHERE v.vdate BETWEEN '2023-01-01' AND '2023-12-31'
+GROUP BY r.rname, r.rcity
+ORDER BY total_spent DESC
+")
+
+table_2023
+```
+
+## Part 2 Combine Information Sources
+
+**Read two documents**
+
+Read csv file
+```{r}
+sales <- read.csv(
+  "http://artificium.us/datasets/pharmaSalesTxn.csv",
+  stringsAsFactors = FALSE
+)
+head(sales)
+```
+
+Read xml file
+```{r}
+repXML <- xmlParse("http://artificium.us/datasets/pharmaReps-B.xml")
+reproot <- xmlRoot(repXML)
+#check the structure
+cat(saveXML(reproot))
+```
+
+catch rep node
+```{r}
+repnode <- getNodeSet(repXML, "//rep")
+```
+
+Create a empty dataframe for rep 
+```{r}
+rep_df <- data.frame(
+  repID = integer(),
+  lastName = character(),
+  firstName = character(),
+  stringsAsFactors = FALSE
+)
+```
+
+input all values step by step
+```{r}
+# using for loop add them one by one
+for (i in 1:length(repnode)) {
+  node <- repnode[[i]]
+# get id
+  repID <- xmlGetAttr(node, "rep_id")
+# get last name
+  last  <- xmlValue(node[["lastName"]])
+# get first name
+  first <- xmlValue(node[["firstName"]])
+# deleting 'r' to make the repID same with sales file.
+  repID <- as.integer(sub("r", "", repID))
+  
+  rep_df[i, ] <- c(repID, last, first)
+}
+#convert the repID type from char to int
+rep_df$repID <- as.integer(rep_df$repID)
+#print first several rows 
+head(rep_df)
+```
+
+**Displays, in a tabular fashion, the last name, first name, and the total amount**
+
+Merge two tables first
+```{r}
+merged <- merge(sales, rep_df, by = "repID")
+head(merged)
+```
+
+Excluding Xinoprozen and Alaraphosol
+```{r}
+filtered <- merged[
+  !(merged$prod %in% c("Xinoprozen", "Alaraphosol")),
+]
+head(filtered)
+```
+
+Calculate the total amount by each sales
+```{r}
+#using aggregate() function to add the total amount by each sales(firstname, lastname)
+result <- aggregate(
+  amount ~ lastName + firstName,
+  data = filtered,
+  sum
+)
+#order from the most to the least
+result <- result[order(-result$amount), ]
+result
+```
+
+**Displays the name of the drug with the lowest per unit cost (include all drugs)**
+
+calculate total amounts and total quantities for each drug
+```{r}
+drugs <- aggregate(
+  cbind(amount, qty) ~ prod,
+  data = merged,
+  sum
+)
+drugs
+
+```
+
+Add a column unit_cost (total amount / total qty)
+```{r}
+drugs$unit_cost <- drugs$amount / drugs$qty
+drugs
+```
+
+Find the lowest drug unit_cost
+```{r}
+lowest_drug <- drugs[which.min(drugs$unit_cost), ]
+lowest_drug
+```
+
+
+## Appendix
+
+In this HW, I used Chatgpt to help me understand Step 4: the type of vtype, cc, and wine. When I create the visit table, gpt help me understand the meaning of TEXT / REAL / PRIMARY KEY / FOREIGN KEY, and I knew why I need to use REAL for amount column. 
+
+In step 5, I test the first 3 elements, and it showed 3 restaurant and it returned 3 rid. And when I tested all elements, it still showed 3 results. After debug from the help with chatgpt, I found there are only 3 restaurant for this assignment. Thus 3 results should be good. 
+
+For step 6, when I checked the type for each column, it returned vdate - char. So, I asked chatgpt if it is correct because we want vdate as DATE. It tolds me SQLite does not have DATE type, so, it will store DATE / TEXT / NUMERIC data as characters. Also, there was error message (UNIQUE constraint failed: visits.vid) when I tested my code. Chatgpt explained me this occurred because I re-ran the insertion code and the vid values started again from 1, which conflicted with existing records in the table. So, I learned to use dbExecute(con, "DROP TABLE IF EXISTS visits;") to make sure I removed existing records and prevented duplicate primary key conflicts.
+
+For Part2, I used chatGPT to help me decide if I can use dataframe instead of SQLite. It said yes and recommand the using of dataframe. Also it helped me understand how to convert the repID into same format and input values into the empty dataframe. 

@@ -1,0 +1,265 @@
+---
+title: "Create ProjectDB SQLite Database"
+subtitle: "Assignment 08.1: SQL Queries"
+author: "Boyang Wang"
+output:
+  html_document:
+    df_print: paged
+---
+
+
+```{r}
+library(RSQLite)
+
+fpath = ""
+dbfile = "projectdb3.db"
+
+# if database file already exists, we connect to it, otherwise
+# we create a new database
+dbcon <- dbConnect(RSQLite::SQLite(), paste0(fpath,dbfile))
+```
+
+```{sql connection=dbcon}
+drop table if exists projectmgr
+```
+
+```{sql connection=dbcon}
+drop table if exists projects
+```
+
+```{sql connection=dbcon}
+drop table if exists certifications
+```
+
+```{sql connection=dbcon}
+drop table if exists earnedcerts
+```
+
+```{sql connection=dbcon}
+create table projectmgr (
+  pmid integer,
+  name text not null,
+  primary key (pmid)
+)
+```
+
+```{sql connection=dbcon}
+create table certifications (
+  cid integer not null,
+  cert text not null,
+  body text not null,
+  primary key (cid)
+)
+```
+
+```{sql connection=dbcon}
+create table earnedcerts (
+  pmid integer,
+  cert integer not null,
+  primary key (pmid,cert)
+  foreign key (pmid) references projectmgr(pmid)
+  foreign key (cert) references certifications(cid)
+)
+```
+
+```{sql connection=dbcon}
+create table projects (
+  pid integer,
+  pname text default "No Name",
+  budget double default 0,
+  pmgr integer  not null,
+  primary key (pid),
+  foreign key (pmgr) references projectmgr(pmid)
+)
+```
+
+```{sql connection=dbcon}
+insert into certifications values
+  (1,"PMP","Project Management Institute"),
+  (2,"APM","Project Management Institute"),
+  (4,"CBAP","International Institute of Business Analysis"),
+  (6,"PSM","Scrum Organization"),
+  (5,"CIPM","American Academy of Project Management")
+```
+
+```{sql connection=dbcon}
+insert into projectmgr values
+  (11,"Xi Xufen"),
+  (22,"Ann Kelsey"),
+  (18,"Sandeep Ranghani"),
+  (19,"Alicia Knauss"),
+  (38,"Roxanna da Silva"),
+  (23,"Wagner Ormond"),
+  (47,"Margaret O'Shea"),
+  (43,"Kamala Patel"),
+  (20,"Alden White")
+```
+
+```{sql connection=dbcon}
+insert into earnedcerts values
+  (11,1),
+  (11,4),
+  (18,1),
+  (22,1),
+  (19,1),
+  (47,1),
+  (23,1),
+  (20,1),
+  (20,4),
+  (38,5)
+```
+
+```{sql connection=dbcon}
+insert into projects values
+  (100,"GOTAM",350000,11),
+  (200,"Data Twist",875000,20),
+  (300,"Alpha Launch",12500,18),
+  (302,"Alpha Arch Design",38000,18),
+  (303,"Alpha Dev",125000,18),
+  (305,"Alpha Analytics Dashboard",22900,38),
+  (505,"Training Portal Design",49900,19),
+  (811,"Bootstrap Demo",0,47)
+```
+
+```{sql connection=dbcon}
+select * from projectmgr
+```
+
+```{sql connection=dbcon}
+select * from projects
+```
+
+```{sql connection=dbcon}
+select * from certifications
+```
+
+```{sql connection=dbcon}
+select * from earnedcerts
+```
+
+
+
+## ERD of Project Database 
+The ERD for the project database is shown below:
+
+[LucidChart ERD] https://lucid.app/lucidchart/b446251f-f4e0-49bf-a330-4fc760fb1274/edit?viewport_loc=-306%2C-136%2C2388%2C1185%2C0_0&invitationId=inv_07c136ba-c22d-480d-b171-88e4aadc3801
+
+
+### Q2.1 List the names of all project managers.
+```{sql connection=dbcon}
+SELECT name
+FROM projectmgr;
+```
+All names for project managers are listed above.
+
+
+### Q2.2 How many projects managers are there?
+```{sql connection=dbcon}
+SELECT COUNT(*) AS project_managers
+FROM projectmgr;
+```
+There are 9 project managers are there.
+
+
+### Q2.3 List the names of all project managers who manage at least one project, ordered alphabetically starting with 'A'.
+```{sql connection=dbcon}
+SELECT DISTINCT pm.name
+FROM projectmgr pm
+JOIN projects p
+  ON p.pmgr = pm.pmid
+ORDER BY pm.name ASC;
+```
+There are 6 project managers (Alden White, Alicia Knauss, Margaret O'Shea, Roxanna da Silva, Sandeep Ranghani, and Xi Xufen) who manage at least one project, and ordered alphabetically. 
+
+
+### Q2.4 List all project names, the name of the project manager, and the budget.
+```{sql connection=dbcon}
+SELECT 
+    p.pname AS project_name,
+    pm.name AS project_manager,
+    p.budget
+FROM projects p
+JOIN projectmgr pm
+    ON p.pmgr = pm.pmid
+```
+All project names, the name of the project manager, and the budget are listed above. 
+
+
+### Q2.5 What is the average budget for all projects?
+
+```{sql connection=dbcon}
+SELECT AVG(budget) AS avg_budget
+FROM projects;
+```
+The average budget for all projects is 184162.5
+
+
+### Q2.6 Which project managers have more than two certifications? List their names.
+```{sql connection=dbcon}
+SELECT pm.name
+FROM projectmgr pm
+JOIN earnedcerts ec
+    ON pm.pmid = ec.pmid
+GROUP BY pm.pmid, pm.name
+HAVING COUNT(ec.cert) > 2;
+```
+
+The most certifications a project manager has is 2. So, the result is null, which means no project manager has more than two certifications.
+
+
+### Q2.7 How many projects have a budget that is below the average budget?
+```{sql connection=dbcon}
+SELECT COUNT(*) AS projects
+FROM projects
+WHERE budget < (
+    SELECT AVG(budget)
+    FROM projects
+);
+```
+There are 6 projects have a budget that is below the average budget. 
+
+
+
+### Q2.8 Which projects have a project name that contains the text "Design" anywhere in the project name. List names of the projects.
+```{sql connection=dbcon}
+SELECT pname
+FROM projects
+WHERE pname LIKE '%Design%';
+```
+
+The project "Alpha Arch Design" and "Training Portal Design" contain the text "Design" in their name. 
+
+
+### Q2.9 How many project managers manage projects that in total budget (i.e., the sum of the budgets of their projects) are no more than $50,000?
+```{sql connection=dbcon}
+SELECT COUNT(*) AS managers
+FROM (
+    SELECT pmgr
+    FROM projects
+    GROUP BY pmgr
+    HAVING SUM(budget) <= 50000
+);
+```
+There are 3 managers manage projects that have no more than $50,000 in total budgets. 
+
+
+### Q2.10 Which project managers do not manage any projects? List their names.
+```{sql connection=dbcon}
+SELECT name
+FROM projectmgr
+WHERE pmid NOT IN (
+    SELECT pmgr
+    FROM projects
+);
+```
+
+Project managers Ann Kelsey, Wagner Ormond, and Kamala Patel do not have any projects. 
+
+```{r}
+dbDisconnect(dbcon)
+```
+
+
+
+## Appendix
+I used chatgpt to help me fully understand the given whole chunks, especially for table creating processes. And it helped me on how to use LucidChart to create ERD. It just gave me instruction on how to operate LucidChart, and I did the relationship and upload the link by myself. 

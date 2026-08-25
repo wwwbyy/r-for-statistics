@@ -1,0 +1,82 @@
+---
+title: "Query CSV with SQL"
+author: "Wang Boyang"
+date: "Sprint 2026"
+output: 
+  pdf_document:
+    latex_engine: xelatex
+---
+
+## Part2
+```{r message=FALSE}
+library(sqldf)
+```
+
+Read the csv file by URL, and put the data into the dataframe df. 
+```{r}
+url <- "https://s3.us-east-2.amazonaws.com/artificium.us/datasets/ConcreteStrengthData.csv"
+df <- read.csv(url)
+head(df)
+```
+
+### Q1 What is the average concrete strength?
+```{r}
+sqldf("SELECT AVG(strength) AS avg_strength FROM df")
+```
+The average concrete strength is 35.81796
+
+
+### Q2 How many concrete samples were cured for more than 30 days?
+```{r}
+sqldf("SELECT COUNT(*) AS cured_samples 
+       FROM df 
+       WHERE age > 30")
+```
+
+There are 281 concrete samples were cured for more than 30 days
+
+
+### Q3 What was the average amount of aggregate (coarse and fine) used for concrete with a strength above 50?
+```{r}
+sqldf("SELECT 
+          AVG(coarse_agg) AS avg_coarse,
+          AVG(fine_agg) AS avg_fine
+       FROM df
+       WHERE strength > 50")
+```
+the average amount used for concrete with a strength above 50 of aggregate coarse is 956.7219, and aggregate fine is 759.5195
+
+
+### Q4 How many concrete samples did not use any ash, i.e., had an ash content of 0?
+```{r}
+sqldf("SELECT COUNT(*) AS no_ash
+       FROM df
+       WHERE ash = 0")
+```
+There are 566 samples did not use any ash. 
+
+
+### Q5 Define an outlier as any value that is more than 3 standard deviations from the mean. 
+
+Create the range first. 
+```{r}
+mean_strength <- mean(df$strength)
+sd_strength <- sd(df$strength)
+
+upper <- mean_strength + 3 * sd_strength
+lower <- mean_strength - 3 * sd_strength
+```
+
+```{r}
+sqldf(paste0(
+  "SELECT * FROM df
+   WHERE strength > ", upper, "
+   OR strength < ", lower
+))
+```
+
+There are 0 results return, which means that no concrete samples have a strength value outside the mean ± 3 standard deviations. So, there are no outliers in this dataset.
+
+
+## Appendix
+Also, my R language is Chinese. So, it has error message for Q5 when I knited it as pdf file. Thus I asked Chatgpt for help, and it taught me compile this file by using the `xelatex` engine to avoid Unicode errors during PDF generation. All queries and results remain unchanged.

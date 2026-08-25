@@ -1,0 +1,365 @@
+---
+title: "Data Analytics & Visualization"
+subtitle: "DA5020 / Practicum I"
+author: "Wang Boyang"
+date: "Spring 2026"
+output: pdf_document
+---
+
+## Part A / Configuring the Analytics Notebook
+```{r message=FALSE, warning=FALSE}
+# Load packages
+library(dplyr)
+library(ggplot2)
+library(kableExtra)
+```
+
+```{r}
+# Load the data and display
+url <- "https://s3.us-east-2.amazonaws.com/artificium.us/datasets/pharma-sales-randomized.tsv"
+df <- read.delim(url,
+                     sep = "\t",
+                     stringsAsFactors = FALSE) |>
+  tibble::as_tibble()
+df
+```
+
+## Part B / Preparing and Shaping the Data
+**I. Detect outliers and appropriately manage them. **
+```{r}
+# Convert revenue and expenses to numeric format
+df_num <- df %>%
+  mutate(
+    revenue  = as.numeric(gsub("\\$", "", revenue)),
+    expenses = as.numeric(gsub("\\$", "", expenses))
+  )
+# Check the format.
+str(df_num)
+```
+
+Why IQR:
+Outliers could be data entry error. So, I Use Interquartile Range (IQR) method to check outliers for both revenue and expense columns. It is more reliable for skewed data. Values outside the range of Q1 - 1.5×IQR and Q3 + 1.5×IQR were considered outliers.
+```{r}
+Q1_rev <- quantile(df_num$revenue, 0.25, na.rm = TRUE)
+Q3_rev <- quantile(df_num$revenue, 0.75, na.rm = TRUE)
+IQR_rev <- Q3_rev - Q1_rev
+
+lower_rev <- Q1_rev - 1.5 * IQR_rev
+upper_rev <- Q3_rev + 1.5 * IQR_rev
+
+df_num %>%
+  filter(revenue < lower_rev | revenue > upper_rev)
+```
+There are no outliers for revenue.
+
+```{r}
+Q1_exp <- quantile(df_num$expenses, 0.25, na.rm = TRUE)
+Q3_exp <- quantile(df_num$expenses, 0.75, na.rm = TRUE)
+IQR_exp <- Q3_exp - Q1_exp
+
+lower_exp <- Q1_exp - 1.5 * IQR_exp
+upper_exp <- Q3_exp + 1.5 * IQR_exp
+
+df_num %>%
+  filter(expenses < lower_exp | expenses > upper_exp)
+```
+2 outliers were found in expense column: 879.34 and 26.15.
+
+Why Winsorization:
+There are outliers in this column. They were handled using the Winsorization method based on IQR boundaries to limit the impact of extreme values while preserving the monthly observations.
+```{r}
+df_rep <- df_num %>%
+  mutate(
+    expenses = ifelse(expenses < lower_exp, lower_exp,
+               ifelse(expenses > upper_exp, upper_exp, expenses))
+  )
+df_rep %>%
+  filter(expenses < lower_exp | expenses > upper_exp)
+```
+There are no more outlier. 
+
+**II. Identify missing values and appropriately manage them**
+```{r}
+colSums(is.na(df_rep))
+```
+There is only 1 missing value in expenses column. 
+Then I am going to replace it with the median of the expenses. 
+```{r}
+exp_median <- median(df_rep$expenses, na.rm = TRUE)
+df_median <- df_rep %>%
+  mutate(
+    expenses = ifelse(is.na(expenses), exp_median, expenses)
+  )
+colSums(is.na(df_median))
+```
+There are no more missing values. 
+
+Why this method:
+The median is preferred over the mean because it is less affected by extreme values or outliers and better represents the typical monthly expense level.So, I choose this method.
+
+**III. Split the date into three additional columns.**
+
+Convert four different date format to the same one.
+```{r}
+#Align the different format in date_same column
+df_date <- df_median %>%
+  mutate(
+    date_same = dplyr::coalesce(
+      as.Date(date, format = "%b %d %Y"),
+      as.Date(date, format = "%B %d %Y"),
+      as.Date(date, format = "%b-%d-%Y"),
+      as.Date(date, format = "%B-%d-%Y")
+    )
+  )
+```
+
+Split into Month, Day, and Year
+```{r}
+df_date <- df_date %>%
+  mutate(
+    year  = as.integer(format(date_same, "%Y")),
+    month = as.integer(format(date_same, "%m")),
+    day   = as.integer(format(date_same, "%d"))
+  )
+```
+
+Replace the date column with date_same column, and only keep the new date column.
+```{r}
+df_date <- df_date %>%
+  mutate(date = date_same) %>%
+  select(-date_same)
+
+df_date
+```
+
+**IV. Add additional column ProfitLoss**
+```{r}
+df_profit <- df_date %>%
+  mutate(
+    ProfitLoss = (revenue - expenses) * 1000
+  )
+df_profit <- df_profit %>%
+  mutate(
+    ProfitLoss = as.integer(round(ProfitLoss))
+  )
+df_profit
+str(df_profit)
+```
+
+
+## Part C / Aggregating Data in Tables
+**I.Quarterly revenue per year **
+```{r}
+#add quarter column
+df_quarter <- df_profit %>%
+  mutate(
+    quarter = case_when(
+      month %in% 1:3  ~ "Q1",
+      month %in% 4:6  ~ "Q2",
+      month %in% 7:9  ~ "Q3",
+      month %in% 10:12 ~ "Q4"
+    )
+  )
+#Calculate revenue by quarter each year
+quarter_revenue <- df_quarter %>%
+  group_by(year, quarter) %>%
+  summarise(
+    Quarterly_Revenue = sum(revenue),
+    .groups = "drop"
+  ) %>%
+  arrange(year, quarter)
+```
+Use kableExtra package for good looking table
+```{r}
+quarter_revenue %>%
+  kable(
+    caption = "Quarterly Revenue by Year (thousands)",
+    digits = 2,
+    col.names = c("Year", "Quarter", "Revenue"),
+    align = "ccc"
+  ) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "hover", "condensed")
+  )
+```
+
+
+**II. Revenue, expenses, and profit-loss per month**
+
+Group by month
+```{r}
+month_avg <- df_profit %>%
+  group_by(month) %>%
+  summarise(
+    Avg_Revenue   = mean(revenue, na.rm = TRUE),
+    Avg_Expenses  = mean(expenses, na.rm = TRUE),
+    Avg_ProfitLoss = mean(ProfitLoss, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(month)
+```
+
+Create good looking table
+```{r}
+month_avg %>%
+  kable(
+    caption = "Monthly Average Revenue, Expenses, and ProfitLoss Across Years",
+    digits = 2,
+    col.names = c("Month", "Avg_Revenue(thousands)", "Avg_Expenses(thousands)",
+                  "Avg_ProfitLoss(dollars)"),
+    align = 'ccc'
+  ) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "hover", "condensed")
+  )
+```
+
+
+**III. Percentage change in revenue, expenses, and profit-loss**
+
+Create percentage change table.
+```{r}
+percentage <- df_profit %>%
+  group_by(year) %>%
+  arrange(month, .by_group = TRUE) %>%
+  mutate(
+    Rev_change = ifelse(month == min(month), 0, (revenue   - lag(revenue))   / lag(revenue) * 100),
+    Exp_change = ifelse(month == min(month), 0, (expenses  - lag(expenses))  / lag(expenses) * 100),
+    PL_change  = ifelse(month == min(month), 0, (ProfitLoss - lag(ProfitLoss)) / lag(ProfitLoss) * 100)
+  ) %>%
+  ungroup()
+percentage <- percentage %>%
+  select(year, month, Rev_change, Exp_change, PL_change) %>%
+  arrange(year, month)
+percentage
+```
+
+Create good looking table
+```{r}
+percentage %>%
+  kable(
+    caption = "Month-over-Month Percentage Change by Year",
+    digits = 2,
+    col.names = c("Year", "Month", "Revenue %", "Expenses %", "ProfitLoss %"),
+    align = 'ccc'
+  ) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "hover", "condensed")
+  )
+```
+
+
+## Part D / Making a Forecast
+
+Order the table by date column
+```{r}
+df_date <- df_profit %>% arrange(date)
+#Recent 3 month
+last3 <- tail(df_date,3)
+```
+Predict both revenue and expenses
+```{r}
+#Revenue
+pre_revenue <- 0.6*last3$revenue[3] + 0.3*last3$revenue[2] + 0.1*last3$revenue[1]
+
+#Expense
+pre_expense <- 0.6*last3$expenses[3] + 0.3*last3$expenses[2] + 0.1*last3$expenses[1]
+```
+Find the recent date, and generate the new next month
+```{r}
+recent_date <- last3$date[3]
+next_month <- seq(recent_date, by = "month", length.out = 2)[2]
+next_month
+```
+
+**Based on the three most recent months, a table to forecast revenue and expenses for the next month is shown below:**
+```{r}
+pre_table <- tibble(
+  date = next_month,
+  Predict_Revenue  = round(pre_revenue, 2),
+  Predict_Expenses = round(pre_expense, 2)
+)
+```
+
+Make it good lookings by kableExtra:
+```{r}
+pre_table %>%
+  kable(
+    caption = "Weighted Moving Average Forecast for Next Month",
+    digits = 2,
+    col.names = c("Forecast Month", "Forecast Revenue(thousands)", "Forecast Expenses(thousands)"),
+    align = 'ccc'
+  ) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "hover", "condensed")
+  )
+```
+
+## Part E / Building a Visualization
+
+Create a table that have WMA for each month.
+```{r}
+df_plot <- df_date %>%
+  mutate(
+    ProfitLoss = revenue - expenses,
+    WMA_PL = 0.6 * ProfitLoss +
+               0.3 * lag(ProfitLoss, 1) +
+               0.1 * lag(ProfitLoss, 2)
+  ) %>% select(date, ProfitLoss, WMA_PL)
+df_plot
+```
+
+Create a visulization
+```{r}
+ggplot(df_plot, aes(x = date)) +
+  geom_line(aes(y = ProfitLoss, color = "Monthly Profit/Loss"), linewidth = 1, na.rm = TRUE) +
+  geom_line(aes(y = WMA_PL, color = "Three-month WMA"), linewidth = 1, na.rm = TRUE) +
+
+  scale_color_manual(
+    values = c(
+      "Monthly Profit/Loss" = "blue",
+      "Three-month WMA" = "red"
+    ),
+    name = NULL
+  ) +
+
+  scale_x_date(
+    breaks = seq(min(df_plot$date), max(df_plot$date), by = "1 month"),
+    labels = function(x) {
+      ifelse(format(x, "%m") == "11", format(x, "%Y-%m"), "")
+    }
+  ) +
+
+  labs(
+    title = "Profit & Loss By Month",
+    subtitle = "Trend Over Time",
+    x = "Month",
+    y = "US$ (thousands)",
+    caption = "Source: Internal Accounting Data -- CONFIDENTIAL"
+  ) +
+
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank(),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "top"
+  )
+```
+
+
+
+## Appendix:
+I asked gpt for Part B, step 1- manage the outliers for expense column. I tried to use mean or median to replace the outlier, but it suggest me to use Winsorization method, and helped me understand this method. 
+When I aligned the date format in part B, it always showed NA or error message for the date_same column. I asked GPT for help, and finally found there was an language conflict. So, it helped me reset the Rstudio time language(LC_TIME) to English.
+
+For part C, I asked gpt for help me understand how to make a good design by using kableExtra package, and ask gpt for the using of some instruction: .groups="drop", lag(), arrange(),etc.
+
+For part D, I used Chatgpt to help me understand how to generate the new month, and if I need the put it into my original table.
+
+For part E, I asked gpt to help me add more design on my original chart. Display the scale of the x-axis for each month, only label the month of November for each year, and add the legend, etc. And ask to clean the warning shown the NA value for the first two WMA.
